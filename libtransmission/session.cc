@@ -872,6 +872,9 @@ void tr_session::setSettings(tr_session::Settings&& settings_in, bool force)
 
     if (!udp_core_ || force || addr_changed || port_changed || utp_changed)
     {
+        // The old sockets close first: on macOS, the BSDs and Windows, a new
+        // socket cannot bind the port they still hold.
+        udp_core_.reset();
         udp_core_ = std::make_unique<tr_session::tr_udp_core>(*this, udpPort());
     }
 

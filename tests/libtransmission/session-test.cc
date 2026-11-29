@@ -7,16 +7,19 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <future>
 #include <initializer_list>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <type_traits>
 
 #include <gtest/gtest.h>
 
 #include <libtransmission/transmission.h>
 
 #include <libtransmission/crypto-utils.h>
+#include <libtransmission/net.h>
 #include <libtransmission/quark.h>
 #include <libtransmission/session-id.h>
 #include <libtransmission/session.h>
@@ -398,6 +401,36 @@ TEST_F(SessionTest, startsOnAConfigDirItCannotLock)
     ASSERT_TRUE(tr_sys_dir_create(dir + "/lock", TR_SYS_DIR_CREATE_PARENTS, 0700));
 
     EXPECT_FALSE(startsOwningConfigDir(dir, quietSettings()));
+}
+
+namespace
+{
+// Runs fn on the session thread, which is where the test reads session state.
+template<typename Fn>
+[[nodiscard]] std::future<std::invoke_result_t<Fn>> onSessionThread(tr_session* const session, Fn fn)
+{
+    // shared, so that a callback that runs after the caller stops waiting still has its promise
+    auto const promise = std::make_shared<std::promise<std::invoke_result_t<Fn>>>();
+    auto future = promise->get_future();
+    session->run_in_session_thread([fn = std::move(fn), promise]() { promise->set_value(fn()); });
+    return future;
+}
+} // namespace
+
+TEST_F(SessionTest, keepsItsUdpSocketWhenUtpIsToggled)
+{
+    auto const has_udp4_socket = [session = session_] { return session->udp_core_->socket4() != TR_BAD_SOCKET; };
+
+    // a random port, so that test processes run in parallel do not contend for the default peer port
+    tr_sessionSetPeerPortRandom(session_);
+    auto has_socket = onSessionThread(session_, has_udp4_socket);
+    ASSERT_EQ(std::future_status::ready, has_socket.wait_for(5s));
+    ASSERT_TRUE(has_socket.get());
+
+    tr_sessionSetUTPEnabled(session_, !tr_sessionIsUTPEnabled(session_));
+    has_socket = onSessionThread(session_, has_udp4_socket);
+    ASSERT_EQ(std::future_status::ready, has_socket.wait_for(5s));
+    EXPECT_TRUE(has_socket.get());
 }
 
 } // namespace tr::test
